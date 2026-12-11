@@ -1,0 +1,339 @@
+{
+  "entities": {
+    "CompanyProfile": {
+      "title": "CompanyProfile",
+      "description": "Tenant company workspace for multi-device centralized data isolation and synchronization.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Unique immutable company identifier." },
+        "name": { "type": "string", "description": "Company display name." },
+        "branchLocation": { "type": "string", "description": "Primary headquarters branch or city." },
+        "loginId": { "type": "string", "description": "Normalized Company Admin login identifier." },
+        "ownerUid": { "type": "string", "description": "Firebase Auth UID of the founding Google account." },
+        "deleted": { "type": "boolean", "description": "Soft delete flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["companyId", "name", "branchLocation", "loginId", "ownerUid", "deleted", "createdAt", "updatedAt"]
+    },
+    "CompanyDirectoryEntry": {
+      "title": "CompanyDirectoryEntry",
+      "description": "Salted PBKDF2-hashed credential lookup record keyed by SHA-256 of normalized Login ID.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Linked company ID." },
+        "companyName": { "type": "string", "description": "Linked company display name." },
+        "loginId": { "type": "string", "description": "Normalized login ID for admin or staff account." },
+        "accountType": { "type": "string", "enum": ["COMPANY_ADMIN", "STAFF"], "description": "Account privilege tier." },
+        "staffId": { "type": "string", "description": "Staff account ID or 'admin'." },
+        "displayName": { "type": "string", "description": "Operator display name." },
+        "role": { "type": "string", "enum": ["CONSULTANT", "FIELD_OPERATOR", "CLIENT", "AGRI_MANAGER", "LOGISTICS_DISPATCHER", "SUPER_ADMIN"], "description": "Assigned RBAC role." },
+        "allowedModules": { "type": "array", "description": "Bounded list of permitted module keys." },
+        "passwordSalt": { "type": "string", "description": "Random Base64 16-byte PBKDF2 salt." },
+        "passwordHash": { "type": "string", "description": "Base64 PBKDF2-HMAC-SHA256 hash." },
+        "active": { "type": "boolean", "description": "Whether login is active." },
+        "createdByUid": { "type": "string", "description": "Firebase UID of creator." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["companyId", "companyName", "loginId", "accountType", "staffId", "displayName", "role", "allowedModules", "passwordSalt", "passwordHash", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "CompanyLoginAliasEntry": {
+      "title": "CompanyLoginAliasEntry",
+      "description": "Non-secret company routing pointer indexed by login ID SHA-256 alias and company ID.",
+      "type": "object",
+      "properties": {
+        "aliasKey": { "type": "string", "description": "SHA-256 of normalized login ID." },
+        "companyId": { "type": "string", "description": "Target company ID." },
+        "companyName": { "type": "string", "description": "Company display name." },
+        "directoryKey": { "type": "string", "description": "Company-scoped directory document key." },
+        "staffId": { "type": "string", "description": "Linked staffId or farmerId." },
+        "active": { "type": "boolean", "description": "Whether this alias mapping is active." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["aliasKey", "companyId", "companyName", "directoryKey", "staffId", "active", "updatedAt"]
+    },
+    "CompanyMember": {
+      "title": "CompanyMember",
+      "description": "Authorized device/Google account membership inside a company workspace.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the member device." },
+        "companyId": { "type": "string", "description": "Parent company ID." },
+        "directoryKey": { "type": "string", "description": "SHA-256 key in company_directory used to authenticate." },
+        "passwordHash": { "type": "string", "description": "Verified PBKDF2 password hash matching company_directory." },
+        "loginId": { "type": "string", "description": "Login ID used on this session." },
+        "displayName": { "type": "string", "description": "Operator display name." },
+        "accountType": { "type": "string", "enum": ["COMPANY_ADMIN", "STAFF"], "description": "Account tier." },
+        "staffId": { "type": "string", "description": "Staff ID or 'admin'." },
+        "role": { "type": "string", "enum": ["CONSULTANT", "FIELD_OPERATOR", "CLIENT", "AGRI_MANAGER", "LOGISTICS_DISPATCHER", "SUPER_ADMIN"], "description": "Effective RBAC role." },
+        "allowedModules": { "type": "array", "description": "Permitted module keys." },
+        "active": { "type": "boolean", "description": "Whether this member is currently active." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "companyId", "directoryKey", "passwordHash", "loginId", "displayName", "accountType", "staffId", "role", "allowedModules", "active", "createdAt", "updatedAt"]
+    },
+    "CompanyStaffAccount": {
+      "title": "CompanyStaffAccount",
+      "description": "Admin-managed sub-user account listing without secret hashes.",
+      "type": "object",
+      "properties": {
+        "staffId": { "type": "string", "description": "Unique staff account identifier." },
+        "companyId": { "type": "string", "description": "Parent company ID." },
+        "loginId": { "type": "string", "description": "Staff login ID." },
+        "directoryKey": { "type": "string", "description": "SHA-256 directory lookup key." },
+        "displayName": { "type": "string", "description": "Staff member display name." },
+        "role": { "type": "string", "enum": ["CONSULTANT", "FIELD_OPERATOR", "CLIENT", "AGRI_MANAGER", "LOGISTICS_DISPATCHER", "SUPER_ADMIN"], "description": "Assigned RBAC role." },
+        "allowedModules": { "type": "array", "description": "Permitted module keys." },
+        "active": { "type": "boolean", "description": "Account active toggle." },
+        "createdByUid": { "type": "string", "description": "Creator Firebase UID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["staffId", "companyId", "loginId", "directoryKey", "displayName", "role", "allowedModules", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Legacy user identity and active vertical configuration.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "displayName": { "type": "string", "description": "Display name of the operator or client." },
+        "role": {
+          "type": "string",
+          "enum": ["CONSULTANT", "FIELD_OPERATOR", "CLIENT", "AGRI_MANAGER", "LOGISTICS_DISPATCHER", "SUPER_ADMIN"],
+          "description": "Active RBAC role."
+        },
+        "verticalId": { "type": "integer", "description": "Active business vertical ID." },
+        "branchName": { "type": "string", "description": "Selected branch identity." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on last update." }
+      },
+      "required": ["userId", "displayName", "role", "verticalId", "branchName", "createdAt", "updatedAt"]
+    },
+    "BusinessUnit": {
+      "title": "BusinessUnit",
+      "description": "Dynamic business vertical scoped to company (and legacy user path).",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Owning company ID when stored under /companies." },
+        "userId": { "type": "string", "description": "Author Firebase Auth UID." },
+        "verticalId": { "type": "integer", "description": "Numeric partition ID for this business." },
+        "name": { "type": "string", "description": "Business name." },
+        "sector": { "type": "string", "description": "Sector category (CONSULTING, AGRI_CENTER, LOGISTICS, GENERAL)." },
+        "branchLocation": { "type": "string", "description": "Primary branch city or location." },
+        "description": { "type": "string", "description": "Short business scope summary." },
+        "deleted": { "type": "boolean", "description": "Soft delete flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "verticalId", "name", "sector", "branchLocation", "deleted", "createdAt", "updatedAt"]
+    },
+    "OperationRecord": {
+      "title": "OperationRecord",
+      "description": "Multi-vertical operational item, dealer, product, or consultant entry.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Owning company ID when stored under /companies." },
+        "userId": { "type": "string", "description": "Author Firebase Auth UID." },
+        "verticalId": { "type": "integer", "description": "Business vertical ID." },
+        "recordType": { "type": "string", "description": "Target Sheet, Dealer, Product, Consultant, Input Order, or Shipment." },
+        "title": { "type": "string", "description": "Primary title of the record." },
+        "subtitle": { "type": "string", "description": "Client, farmer, or vehicle details." },
+        "locationName": { "type": "string", "description": "Hub or delivery location name." },
+        "latitude": { "type": "number", "description": "WGS84 latitude." },
+        "longitude": { "type": "number", "description": "WGS84 longitude." },
+        "amountInr": { "type": "number", "description": "Invoice or MRP value in INR." },
+        "quantity": { "type": "integer", "description": "Units, bags, or crates." },
+        "status": {
+          "type": "string",
+          "enum": ["OPEN", "IN_PROGRESS", "IN_TRANSIT", "COMPLETED", "ARCHIVED"],
+          "description": "Workflow state."
+        },
+        "branchName": { "type": "string", "description": "Branch identifier." },
+        "notes": { "type": "string", "description": "Optional field notes or structured metadata JSON." },
+        "deleted": { "type": "boolean", "description": "Soft delete flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp for incremental delta sync." }
+      },
+      "required": ["userId", "verticalId", "recordType", "title", "subtitle", "locationName", "latitude", "longitude", "amountInr", "quantity", "status", "branchName", "deleted", "createdAt", "updatedAt"]
+    },
+    "UiOverride": {
+      "title": "UiOverride",
+      "description": "Dynamic UI field label override synced across active company devices.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Owning company ID when stored under /companies." },
+        "tenantId": { "type": "string", "description": "Parent tenant identifier." },
+        "verticalId": { "type": "integer", "description": "Business vertical ID." },
+        "fieldKey": { "type": "string", "description": "Target UI field key." },
+        "customLabel": { "type": "string", "description": "Overridden display label." },
+        "updatedByUid": { "type": "string", "description": "Author UID who updated the label." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["tenantId", "verticalId", "fieldKey", "customLabel", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Real-time two-way message in Consulting & Communication Hub.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Owning company ID when stored under /companies." },
+        "userId": { "type": "string", "description": "Sender UID." },
+        "memberUids": { "type": "array", "description": "Authorized participant UIDs (legacy path)." },
+        "verticalId": { "type": "integer", "description": "Business vertical ID." },
+        "threadId": { "type": "string", "description": "Conversation thread ID." },
+        "senderName": { "type": "string", "description": "Sender display name." },
+        "senderRole": { "type": "string", "description": "Sender role badge." },
+        "body": { "type": "string", "description": "Message text." },
+        "deleted": { "type": "boolean", "description": "Soft delete flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "verticalId", "threadId", "senderName", "senderRole", "body", "deleted", "createdAt", "updatedAt"]
+    },
+    "FarmerRecord": {
+      "title": "FarmerRecord",
+      "description": "Consulting farmer profile with location, dealer link, and multi-crop portfolio.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Owning company ID when stored under /companies." },
+        "userId": { "type": "string", "description": "Author Firebase Auth UID." },
+        "verticalId": { "type": "integer", "description": "Business vertical ID." },
+        "fullName": { "type": "string", "description": "Farmer full name." },
+        "mobileNumber": { "type": "string", "description": "Farmer phone number." },
+        "portalPin": { "type": "string", "description": "Optional farmer access pin." },
+        "photoUri": { "type": "string", "description": "Optional local photo reference." },
+        "country": { "type": "string", "description": "Country name." },
+        "state": { "type": "string", "description": "State name." },
+        "district": { "type": "string", "description": "District name." },
+        "taluka": { "type": "string", "description": "Taluka name." },
+        "village": { "type": "string", "description": "Village name." },
+        "pinCode": { "type": "string", "description": "Postal PIN code." },
+        "latitude": { "type": "number", "description": "GPS latitude." },
+        "longitude": { "type": "number", "description": "GPS longitude." },
+        "dealerName": { "type": "string", "description": "Assigned dealer shop name." },
+        "dealerOwner": { "type": "string", "description": "Dealer proprietor name." },
+        "dealerPhone": { "type": "string", "description": "Dealer contact number." },
+        "cropsJson": { "type": "string", "description": "Serialized list of crops, varieties, seasons, acreage, and pruning dates." },
+        "deleted": { "type": "boolean", "description": "Soft delete flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "verticalId", "fullName", "mobileNumber", "country", "state", "district", "taluka", "village", "pinCode", "latitude", "longitude", "dealerName", "dealerOwner", "dealerPhone", "cropsJson", "deleted", "createdAt", "updatedAt"]
+    },
+    "ScheduleRecord": {
+      "title": "ScheduleRecord",
+      "description": "Crop spray/drip/drenching schedule entry linked to a farmer and crop.",
+      "type": "object",
+      "properties": {
+        "companyId": { "type": "string", "description": "Owning company ID when stored under /companies." },
+        "userId": { "type": "string", "description": "Author Firebase Auth UID." },
+        "verticalId": { "type": "integer", "description": "Business vertical ID." },
+        "farmerId": { "type": "string", "description": "Linked FarmerRecord ID." },
+        "farmerName": { "type": "string", "description": "Linked farmer display name." },
+        "cropName": { "type": "string", "description": "Target crop." },
+        "season": { "type": "string", "description": "Crop season or pruning stage." },
+        "scheduleDateIso": { "type": "string", "description": "Scheduled date in yyyy-MM-dd format." },
+        "dayNumber": { "type": "integer", "description": "Day count relative to pruning/planting." },
+        "stepNumber": { "type": "integer", "description": "Sequential step number." },
+        "method": { "type": "string", "description": "Application method." },
+        "productsJson": { "type": "string", "description": "Serialized list of agro products, MOA, company, and dosage." },
+        "advisoryTip": { "type": "string", "description": "Bilingual advisory tip or note." },
+        "isDone": { "type": "boolean", "description": "Whether schedule step is completed." },
+        "deleted": { "type": "boolean", "description": "Soft delete flag." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": ["userId", "verticalId", "farmerId", "farmerName", "cropName", "season", "scheduleDateIso", "dayNumber", "stepNumber", "method", "productsJson", "advisoryTip", "isDone", "deleted", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/user_sessions/{userId}": {
+      "schema": {
+        "type": "object",
+        "properties": {
+          "userId": { "type": "string" },
+          "companyId": { "type": "string" },
+          "directoryKey": { "type": "string" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "description": "Cloud-persisted active company session pointer so APK reinstalls auto-restore without re-registration."
+    },
+    "/login_aliases/{aliasKey}/entries/{companyId}": {
+      "schema": { "$ref": "#/entities/CompanyLoginAliasEntry" },
+      "description": "Company-scoped login routing pointers indexed by SHA-256(loginId) -> companyId (zero secret hashes)."
+    },
+    "/company_directory/{directoryKey}": {
+      "schema": { "$ref": "#/entities/CompanyDirectoryEntry" },
+      "description": "Company-scoped Login ID lookup entries with salted PBKDF2 hashes; get-only, never listable."
+    },
+    "/companies/{companyId}": {
+      "schema": { "$ref": "#/entities/CompanyProfile" },
+      "description": "Company profile root document."
+    },
+    "/companies/{companyId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/CompanyMember" },
+      "description": "Verified active company members keyed by Firebase Auth UID."
+    },
+    "/companies/{companyId}/staff_accounts/{staffId}": {
+      "schema": { "$ref": "#/entities/CompanyStaffAccount" },
+      "description": "Company sub-user accounts and module permission profiles."
+    },
+    "/companies/{companyId}/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessUnit" },
+      "description": "Company-scoped business verticals synced across all devices logged into the company."
+    },
+    "/companies/{companyId}/farmers/{farmerId}": {
+      "schema": { "$ref": "#/entities/FarmerRecord" },
+      "description": "Company-scoped farmer profiles synced across devices."
+    },
+    "/companies/{companyId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduleRecord" },
+      "description": "Company-scoped crop spray/drip schedules synced across devices."
+    },
+    "/companies/{companyId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/OperationRecord" },
+      "description": "Company-scoped operational records, dealers, products, and consultants."
+    },
+    "/companies/{companyId}/ui_overrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/UiOverride" },
+      "description": "Company-scoped UI label overrides."
+    },
+    "/companies/{companyId}/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Company-scoped consulting communication hub messages."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Legacy user profile path retained for safe data migration."
+    },
+    "/users/{userId}/businesses/{businessId}": {
+      "schema": { "$ref": "#/entities/BusinessUnit" },
+      "description": "Legacy business verticals path retained for safe migration."
+    },
+    "/users/{userId}/farmers/{farmerId}": {
+      "schema": { "$ref": "#/entities/FarmerRecord" },
+      "description": "Legacy farmer profiles path retained for safe migration."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduleRecord" },
+      "description": "Legacy schedule path retained for safe migration."
+    },
+    "/users/{userId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/OperationRecord" },
+      "description": "Legacy records path retained for safe migration."
+    },
+    "/ui_overrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/UiOverride" },
+      "description": "Legacy UI overrides path."
+    },
+    "/chat_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Legacy consulting hub messages path."
+    }
+  }
+}

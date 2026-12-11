@@ -1,0 +1,862 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        (request.auth.token.email == 'primeshrivardhan@gmail.com' && request.auth.token.email_verified == true) ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && request.auth.uid == adminId;
+      allow list, write: if false;
+    }
+
+    // --- COMPANY MEMBERSHIP & PERMISSION HELPERS ---
+
+    function memberPath(companyId, uid) {
+      return /databases/$(database)/documents/companies/$(companyId)/members/$(uid);
+    }
+
+    function directoryPath(directoryKey) {
+      return /databases/$(database)/documents/company_directory/$(directoryKey);
+    }
+
+    function isActiveCompanyMember(companyId) {
+      return isSignedIn() &&
+             exists(memberPath(companyId, request.auth.uid)) &&
+             get(memberPath(companyId, request.auth.uid)).data.active == true &&
+             exists(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)) &&
+             get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.companyId == companyId &&
+             get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.active == true;
+    }
+
+    function isCompanyAdmin(companyId) {
+      return isActiveCompanyMember(companyId) &&
+             get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.accountType == 'COMPANY_ADMIN';
+    }
+
+    function hasModulePermission(companyId, moduleName) {
+      return isActiveCompanyMember(companyId) && (
+        get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.accountType == 'COMPANY_ADMIN' ||
+        moduleName in get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.allowedModules
+      );
+    }
+
+    function hasAnyRecordModulePermission(companyId) {
+      return isActiveCompanyMember(companyId) && (
+        get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.accountType == 'COMPANY_ADMIN' ||
+        'RECORDS' in get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.allowedModules ||
+        'DEALER' in get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.allowedModules ||
+        'PRODUCT' in get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.allowedModules ||
+        'CONSULTANT' in get(directoryPath(get(memberPath(companyId, request.auth.uid)).data.directoryKey)).data.allowedModules
+      );
+    }
+
+    function isValidModuleList(listVal) {
+      return listVal is list &&
+             listVal.size() >= 1 &&
+             listVal.size() <= 10 &&
+             (listVal[0] is string) &&
+             listVal.hasOnly(['FARMER', 'SCHEDULE', 'PRODUCT', 'DEALER', 'CONSULTANT', 'RECORDS', 'BUSINESSES', 'HUB', 'ADMIN']);
+    }
+
+    function isValidRoleName(role) {
+      return role in ['CONSULTANT', 'FIELD_OPERATOR', 'CLIENT', 'AGRI_MANAGER', 'LOGISTICS_DISPATCHER', 'SUPER_ADMIN'];
+    }
+
+    // --- COMPANY DIRECTORY (Login ID SHA-256 -> Salted PBKDF2 Credential Verification) ---
+
+    function isValidDirectoryEntry(data) {
+      return data.companyId is string && isValidId(data.companyId) &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 100 &&
+             data.loginId is string && data.loginId.size() >= 3 && data.loginId.size() <= 50 &&
+             data.accountType in ['COMPANY_ADMIN', 'STAFF'] &&
+             data.staffId is string && isValidId(data.staffId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             isValidRoleName(data.role) &&
+             isValidModuleList(data.allowedModules) &&
+             data.passwordSalt is string && data.passwordSalt.size() >= 12 && data.passwordSalt.size() <= 64 &&
+             data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 128 &&
+             data.active is bool &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /user_sessions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == userId &&
+                       isValidId(incoming().companyId) &&
+                       isValidId(incoming().directoryKey) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll(['userId', 'companyId', 'directoryKey', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'companyId', 'directoryKey', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       isValidId(incoming().companyId) &&
+                       isValidId(incoming().directoryKey) &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().keys().hasAll(['userId', 'companyId', 'directoryKey', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'companyId', 'directoryKey', 'updatedAt']);
+    }
+
+    function isFarmerClientDirectoryWrite(data) {
+      return data.accountType == 'STAFF' &&
+             data.role == 'CLIENT' &&
+             data.allowedModules.size() == 1 &&
+             data.allowedModules[0] == 'SCHEDULE';
+    }
+
+    function isValidLoginAliasEntry(data, aliasKey, entryCompanyId) {
+      return data.aliasKey is string && data.aliasKey == aliasKey &&
+             data.companyId is string && data.companyId == entryCompanyId &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 100 &&
+             data.directoryKey is string && isValidId(data.directoryKey) &&
+             data.staffId is string && isValidId(data.staffId) &&
+             data.active is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /login_aliases/{aliasKey} {
+      allow read, write: if false;
+
+      match /entries/{entryCompanyId} {
+        allow get: if isSignedIn() && isValidId(aliasKey) && isValidId(entryCompanyId);
+        allow list: if isSignedIn() && isValidId(aliasKey);
+
+        allow create: if isSignedIn() &&
+                         isValidId(aliasKey) &&
+                         isValidId(entryCompanyId) &&
+                         isValidLoginAliasEntry(incoming(), aliasKey, entryCompanyId) &&
+                         incoming().keys().hasAll(['aliasKey', 'companyId', 'companyName', 'directoryKey', 'staffId', 'active', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['aliasKey', 'companyId', 'companyName', 'directoryKey', 'staffId', 'active', 'updatedAt']) &&
+                         (
+                           isCompanyAdmin(entryCompanyId) ||
+                           (
+                             incoming().staffId == 'admin' &&
+                             exists(/databases/$(database)/documents/companies/$(entryCompanyId)) &&
+                             get(/databases/$(database)/documents/companies/$(entryCompanyId)).data.ownerUid == request.auth.uid
+                           ) ||
+                           (
+                             hasModulePermission(entryCompanyId, 'FARMER') &&
+                             exists(directoryPath(incoming().directoryKey)) &&
+                             get(directoryPath(incoming().directoryKey)).data.companyId == entryCompanyId &&
+                             isFarmerClientDirectoryWrite(get(directoryPath(incoming().directoryKey)).data)
+                           )
+                         );
+
+        allow update: if isSignedIn() &&
+                         isValidId(aliasKey) &&
+                         isValidId(entryCompanyId) &&
+                         isValidLoginAliasEntry(incoming(), aliasKey, entryCompanyId) &&
+                         incoming().aliasKey == existing().aliasKey &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'directoryKey', 'staffId', 'active', 'updatedAt']) &&
+                         (
+                           isCompanyAdmin(entryCompanyId) ||
+                           (
+                             hasModulePermission(entryCompanyId, 'FARMER') &&
+                             exists(directoryPath(incoming().directoryKey)) &&
+                             get(directoryPath(incoming().directoryKey)).data.companyId == entryCompanyId &&
+                             isFarmerClientDirectoryWrite(get(directoryPath(incoming().directoryKey)).data)
+                           )
+                         );
+
+        allow delete: if false;
+      }
+    }
+
+    match /company_directory/{directoryKey} {
+      allow get: if isSignedIn() && isValidId(directoryKey);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(directoryKey) &&
+                       isValidDirectoryEntry(incoming()) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['companyId', 'companyName', 'loginId', 'accountType', 'staffId', 'displayName', 'role', 'allowedModules', 'passwordSalt', 'passwordHash', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['companyId', 'companyName', 'loginId', 'accountType', 'staffId', 'displayName', 'role', 'allowedModules', 'passwordSalt', 'passwordHash', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                       (
+                         (
+                           incoming().accountType == 'COMPANY_ADMIN' &&
+                           incoming().role == 'SUPER_ADMIN' &&
+                           incoming().active == true &&
+                           exists(/databases/$(database)/documents/companies/$(incoming().companyId)) &&
+                           get(/databases/$(database)/documents/companies/$(incoming().companyId)).data.ownerUid == request.auth.uid
+                         ) ||
+                         (
+                           incoming().accountType == 'STAFF' &&
+                           (
+                             isCompanyAdmin(incoming().companyId) ||
+                             (hasModulePermission(incoming().companyId, 'FARMER') && isFarmerClientDirectoryWrite(incoming()))
+                           )
+                         )
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(directoryKey) &&
+                       isValidDirectoryEntry(incoming()) &&
+                       (
+                         isCompanyAdmin(existing().companyId) ||
+                         (
+                           hasModulePermission(existing().companyId, 'FARMER') &&
+                           isFarmerClientDirectoryWrite(existing()) &&
+                           isFarmerClientDirectoryWrite(incoming())
+                         )
+                       ) &&
+                       incoming().companyId == existing().companyId &&
+                       incoming().loginId == existing().loginId &&
+                       incoming().accountType == existing().accountType &&
+                       (incoming().staffId == existing().staffId || existing().active == false) &&
+                       incoming().createdByUid == existing().createdByUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'staffId', 'displayName', 'role', 'allowedModules', 'passwordSalt', 'passwordHash', 'active', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- COMPANY PROFILES & CENTRALIZED MULTI-DEVICE SUBCOLLECTIONS ---
+
+    function isValidCompanyProfile(data, companyId) {
+      return data.companyId is string && data.companyId == companyId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.branchLocation is string && data.branchLocation.size() >= 1 && data.branchLocation.size() <= 120 &&
+             data.loginId is string && data.loginId.size() >= 3 && data.loginId.size() <= 50 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCompanyMember(data, companyId, memberUid) {
+      return data.userId is string && data.userId == memberUid &&
+             data.companyId is string && data.companyId == companyId &&
+             data.directoryKey is string && isValidId(data.directoryKey) &&
+             data.passwordHash is string && data.passwordHash.size() >= 32 && data.passwordHash.size() <= 128 &&
+             data.loginId is string && data.loginId.size() >= 3 && data.loginId.size() <= 50 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.accountType in ['COMPANY_ADMIN', 'STAFF'] &&
+             data.staffId is string && isValidId(data.staffId) &&
+             isValidRoleName(data.role) &&
+             isValidModuleList(data.allowedModules) &&
+             data.active is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function matchesVerifiedDirectoryProof(data, companyId) {
+      return exists(directoryPath(data.directoryKey)) &&
+             get(directoryPath(data.directoryKey)).data.companyId == companyId &&
+             get(directoryPath(data.directoryKey)).data.active == true &&
+             get(directoryPath(data.directoryKey)).data.passwordHash == data.passwordHash &&
+             get(directoryPath(data.directoryKey)).data.accountType == data.accountType &&
+             get(directoryPath(data.directoryKey)).data.staffId == data.staffId &&
+             get(directoryPath(data.directoryKey)).data.role == data.role &&
+             get(directoryPath(data.directoryKey)).data.allowedModules == data.allowedModules;
+    }
+
+    function isValidStaffAccount(data, companyId) {
+      return data.staffId is string && isValidId(data.staffId) &&
+             data.companyId is string && data.companyId == companyId &&
+             data.loginId is string && data.loginId.size() >= 3 && data.loginId.size() <= 50 &&
+             data.directoryKey is string && isValidId(data.directoryKey) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             isValidRoleName(data.role) &&
+             isValidModuleList(data.allowedModules) &&
+             data.active is bool &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /companies/{companyId} {
+      allow get: if isSignedIn() && isValidId(companyId) && (
+        existing().ownerUid == request.auth.uid ||
+        isActiveCompanyMember(companyId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(companyId) &&
+                       isValidCompanyProfile(incoming(), companyId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().deleted == false &&
+                       incoming().keys().hasAll(['companyId', 'name', 'branchLocation', 'loginId', 'ownerUid', 'deleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['companyId', 'name', 'branchLocation', 'loginId', 'ownerUid', 'deleted', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(companyId) &&
+                       isValidCompanyProfile(incoming(), companyId) &&
+                       isCompanyAdmin(companyId) &&
+                       incoming().companyId == existing().companyId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'branchLocation', 'loginId', 'deleted', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(memberUid) && (
+          request.auth.uid == memberUid ||
+          isCompanyAdmin(companyId) ||
+          isAdmin()
+        );
+        allow list: if isSignedIn() && isValidId(companyId) && (isCompanyAdmin(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(memberUid) &&
+                         request.auth.uid == memberUid &&
+                         isValidCompanyMember(incoming(), companyId, memberUid) &&
+                         incoming().active == true &&
+                         incoming().keys().hasAll(['userId', 'companyId', 'directoryKey', 'passwordHash', 'loginId', 'displayName', 'accountType', 'staffId', 'role', 'allowedModules', 'active', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'companyId', 'directoryKey', 'passwordHash', 'loginId', 'displayName', 'accountType', 'staffId', 'role', 'allowedModules', 'active', 'createdAt', 'updatedAt']) &&
+                         matchesVerifiedDirectoryProof(incoming(), companyId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(memberUid) &&
+                         isValidCompanyMember(incoming(), companyId, memberUid) &&
+                         incoming().userId == existing().userId &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           (
+                             request.auth.uid == memberUid &&
+                             incoming().active == true &&
+                             matchesVerifiedDirectoryProof(incoming(), companyId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['directoryKey', 'passwordHash', 'loginId', 'displayName', 'accountType', 'staffId', 'role', 'allowedModules', 'active', 'updatedAt'])
+                           ) ||
+                           (
+                             isCompanyAdmin(companyId) &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'allowedModules', 'active', 'updatedAt'])
+                           )
+                         );
+
+        allow delete: if false;
+      }
+
+      match /staff_accounts/{staffId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(staffId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(staffId) &&
+                         isCompanyAdmin(companyId) &&
+                         isValidStaffAccount(incoming(), companyId) &&
+                         incoming().staffId == staffId &&
+                         incoming().createdByUid == request.auth.uid &&
+                         incoming().keys().hasAll(['staffId', 'companyId', 'loginId', 'directoryKey', 'displayName', 'role', 'allowedModules', 'active', 'createdByUid', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['staffId', 'companyId', 'loginId', 'directoryKey', 'displayName', 'role', 'allowedModules', 'active', 'createdByUid', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(staffId) &&
+                         isCompanyAdmin(companyId) &&
+                         isValidStaffAccount(incoming(), companyId) &&
+                         incoming().staffId == existing().staffId &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().loginId == existing().loginId &&
+                         incoming().directoryKey == existing().directoryKey &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'allowedModules', 'active', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /businesses/{businessId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(businessId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(businessId) &&
+                         (isCompanyAdmin(companyId) || hasModulePermission(companyId, 'BUSINESSES')) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().companyId == companyId &&
+                         isValidBusinessUnit(incoming(), request.auth.uid) &&
+                         incoming().keys().hasAll(['companyId', 'userId', 'verticalId', 'name', 'sector', 'branchLocation', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'userId', 'verticalId', 'name', 'sector', 'branchLocation', 'description', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(businessId) &&
+                         (isCompanyAdmin(companyId) || hasModulePermission(companyId, 'BUSINESSES')) &&
+                         isValidBusinessUnit(incoming(), existing().userId) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().userId == existing().userId &&
+                         incoming().verticalId == existing().verticalId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sector', 'branchLocation', 'description', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /farmers/{farmerId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(farmerId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(farmerId) &&
+                         hasModulePermission(companyId, 'FARMER') &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().companyId == companyId &&
+                         isValidFarmerRecord(incoming(), request.auth.uid) &&
+                         incoming().keys().hasAll(['companyId', 'userId', 'verticalId', 'fullName', 'mobileNumber', 'country', 'state', 'district', 'taluka', 'village', 'pinCode', 'latitude', 'longitude', 'dealerName', 'dealerOwner', 'dealerPhone', 'cropsJson', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'userId', 'verticalId', 'fullName', 'mobileNumber', 'portalPin', 'photoUri', 'country', 'state', 'district', 'taluka', 'village', 'pinCode', 'latitude', 'longitude', 'dealerName', 'dealerOwner', 'dealerPhone', 'cropsJson', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(farmerId) &&
+                         hasModulePermission(companyId, 'FARMER') &&
+                         isValidFarmerRecord(incoming(), existing().userId) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'fullName', 'mobileNumber', 'portalPin', 'photoUri', 'country', 'state', 'district', 'taluka', 'village', 'pinCode', 'latitude', 'longitude', 'dealerName', 'dealerOwner', 'dealerPhone', 'cropsJson', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /schedules/{scheduleId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(scheduleId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(scheduleId) &&
+                         hasModulePermission(companyId, 'SCHEDULE') &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().companyId == companyId &&
+                         isValidScheduleRecord(incoming(), request.auth.uid) &&
+                         incoming().keys().hasAll(['companyId', 'userId', 'verticalId', 'farmerId', 'farmerName', 'cropName', 'season', 'scheduleDateIso', 'dayNumber', 'stepNumber', 'method', 'productsJson', 'advisoryTip', 'isDone', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'userId', 'verticalId', 'farmerId', 'farmerName', 'cropName', 'season', 'scheduleDateIso', 'dayNumber', 'stepNumber', 'method', 'productsJson', 'advisoryTip', 'isDone', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(scheduleId) &&
+                         hasModulePermission(companyId, 'SCHEDULE') &&
+                         isValidScheduleRecord(incoming(), existing().userId) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'farmerId', 'farmerName', 'cropName', 'season', 'scheduleDateIso', 'dayNumber', 'stepNumber', 'method', 'productsJson', 'advisoryTip', 'isDone', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /records/{recordId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(recordId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(recordId) &&
+                         hasAnyRecordModulePermission(companyId) &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().companyId == companyId &&
+                         isValidOperationRecord(incoming(), request.auth.uid) &&
+                         incoming().keys().hasAll(['companyId', 'userId', 'verticalId', 'recordType', 'title', 'subtitle', 'locationName', 'latitude', 'longitude', 'amountInr', 'quantity', 'status', 'branchName', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'userId', 'verticalId', 'recordType', 'title', 'subtitle', 'locationName', 'latitude', 'longitude', 'amountInr', 'quantity', 'status', 'branchName', 'notes', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(recordId) &&
+                         hasAnyRecordModulePermission(companyId) &&
+                         isValidOperationRecord(incoming(), existing().userId) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (existing().status != 'COMPLETED' || incoming().deleted != existing().deleted || isCompanyAdmin(companyId)) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'recordType', 'title', 'subtitle', 'locationName', 'latitude', 'longitude', 'amountInr', 'quantity', 'status', 'branchName', 'notes', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /ui_overrides/{overrideId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(overrideId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(overrideId) &&
+                         (isCompanyAdmin(companyId) || hasModulePermission(companyId, 'ADMIN')) &&
+                         incoming().companyId == companyId &&
+                         isValidUiOverride(incoming()) &&
+                         incoming().keys().hasAll(['companyId', 'tenantId', 'verticalId', 'fieldKey', 'customLabel', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'tenantId', 'verticalId', 'fieldKey', 'customLabel', 'updatedByUid', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(overrideId) &&
+                         (isCompanyAdmin(companyId) || hasModulePermission(companyId, 'ADMIN')) &&
+                         isValidUiOverride(incoming()) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().tenantId == existing().tenantId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'fieldKey', 'customLabel', 'updatedByUid', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /chat_messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(companyId) && isValidId(messageId) && (isActiveCompanyMember(companyId) || isAdmin());
+        allow list: if isSignedIn() && isValidId(companyId) && (isActiveCompanyMember(companyId) || isAdmin());
+
+        allow create: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(messageId) &&
+                         (isCompanyAdmin(companyId) || hasModulePermission(companyId, 'HUB')) &&
+                         incoming().companyId == companyId &&
+                         incoming().userId == request.auth.uid &&
+                         isValidCompanyChatMessage(incoming()) &&
+                         incoming().keys().hasAll(['companyId', 'userId', 'verticalId', 'threadId', 'senderName', 'senderRole', 'body', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['companyId', 'userId', 'verticalId', 'threadId', 'senderName', 'senderRole', 'body', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(companyId) &&
+                         isValidId(messageId) &&
+                         isValidCompanyChatMessage(incoming()) &&
+                         (isCompanyAdmin(companyId) || existing().userId == request.auth.uid) &&
+                         incoming().companyId == existing().companyId &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'body', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    // --- LEGACY USER-SCOPED RULES (Retained for Safe Data Read & Migration) ---
+
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.role in ['CONSULTANT', 'FIELD_OPERATOR', 'CLIENT', 'AGRI_MANAGER', 'LOGISTICS_DISPATCHER', 'SUPER_ADMIN'] &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 120 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBusinessUnit(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.sector in ['CONSULTING', 'AGRI_CENTER', 'LOGISTICS', 'GENERAL'] &&
+             data.branchLocation is string && data.branchLocation.size() >= 1 && data.branchLocation.size() <= 120 &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserProfile(incoming(), userId) &&
+                       (incoming().role != 'SUPER_ADMIN' || isAdmin()) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'role', 'verticalId', 'branchName', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'role', 'verticalId', 'branchName', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       (request.auth.uid == userId || isAdmin()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (incoming().role != 'SUPER_ADMIN' || isAdmin()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'verticalId', 'branchName', 'updatedAt']);
+
+      allow delete: if false;
+
+      match /businesses/{businessId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(businessId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(businessId) &&
+                         request.auth.uid == userId &&
+                         isValidBusinessUnit(incoming(), userId) &&
+                         incoming().keys().hasAll(['userId', 'verticalId', 'name', 'sector', 'branchLocation', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'verticalId', 'name', 'sector', 'branchLocation', 'description', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(businessId) &&
+                         isValidBusinessUnit(incoming(), userId) &&
+                         (request.auth.uid == userId || isAdmin()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().verticalId == existing().verticalId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sector', 'branchLocation', 'description', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /records/{recordId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(recordId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(recordId) &&
+                         request.auth.uid == userId &&
+                         isValidOperationRecord(incoming(), userId) &&
+                         incoming().keys().hasAll(['userId', 'verticalId', 'recordType', 'title', 'subtitle', 'locationName', 'latitude', 'longitude', 'amountInr', 'quantity', 'status', 'branchName', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'verticalId', 'recordType', 'title', 'subtitle', 'locationName', 'latitude', 'longitude', 'amountInr', 'quantity', 'status', 'branchName', 'notes', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(recordId) &&
+                         isValidOperationRecord(incoming(), userId) &&
+                         (isAdmin() || (
+                           request.auth.uid == userId &&
+                           incoming().userId == existing().userId &&
+                           incoming().createdAt == existing().createdAt &&
+                           (existing().status != 'COMPLETED' || incoming().deleted != existing().deleted) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'recordType', 'title', 'subtitle', 'locationName', 'latitude', 'longitude', 'amountInr', 'quantity', 'status', 'branchName', 'notes', 'deleted', 'updatedAt'])
+                         ));
+
+        allow delete: if false;
+      }
+
+      match /farmers/{farmerId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(farmerId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(farmerId) &&
+                         request.auth.uid == userId &&
+                         isValidFarmerRecord(incoming(), userId) &&
+                         incoming().keys().hasAll(['userId', 'verticalId', 'fullName', 'mobileNumber', 'country', 'state', 'district', 'taluka', 'village', 'pinCode', 'latitude', 'longitude', 'dealerName', 'dealerOwner', 'dealerPhone', 'cropsJson', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'verticalId', 'fullName', 'mobileNumber', 'portalPin', 'photoUri', 'country', 'state', 'district', 'taluka', 'village', 'pinCode', 'latitude', 'longitude', 'dealerName', 'dealerOwner', 'dealerPhone', 'cropsJson', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(farmerId) &&
+                         isValidFarmerRecord(incoming(), userId) &&
+                         (request.auth.uid == userId || isAdmin()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'fullName', 'mobileNumber', 'portalPin', 'photoUri', 'country', 'state', 'district', 'taluka', 'village', 'pinCode', 'latitude', 'longitude', 'dealerName', 'dealerOwner', 'dealerPhone', 'cropsJson', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+
+      match /schedules/{scheduleId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(scheduleId) && (request.auth.uid == userId || isAdmin());
+        allow list: if isSignedIn() && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(scheduleId) &&
+                         request.auth.uid == userId &&
+                         isValidScheduleRecord(incoming(), userId) &&
+                         incoming().keys().hasAll(['userId', 'verticalId', 'farmerId', 'farmerName', 'cropName', 'season', 'scheduleDateIso', 'dayNumber', 'stepNumber', 'method', 'productsJson', 'advisoryTip', 'isDone', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'verticalId', 'farmerId', 'farmerName', 'cropName', 'season', 'scheduleDateIso', 'dayNumber', 'stepNumber', 'method', 'productsJson', 'advisoryTip', 'isDone', 'deleted', 'createdAt', 'updatedAt']);
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(scheduleId) &&
+                         isValidScheduleRecord(incoming(), userId) &&
+                         (request.auth.uid == userId || isAdmin()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'farmerId', 'farmerName', 'cropName', 'season', 'scheduleDateIso', 'dayNumber', 'stepNumber', 'method', 'productsJson', 'advisoryTip', 'isDone', 'deleted', 'updatedAt']);
+
+        allow delete: if false;
+      }
+    }
+
+    function isValidFarmerRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120 &&
+             data.mobileNumber is string && data.mobileNumber.size() <= 20 &&
+             (!('portalPin' in data) || (data.portalPin is string && data.portalPin.size() == 0)) &&
+             (!('photoUri' in data) || (data.photoUri is string && data.photoUri.size() <= 500)) &&
+             data.country is string && data.country.size() >= 1 && data.country.size() <= 60 &&
+             data.state is string && data.state.size() >= 1 && data.state.size() <= 60 &&
+             data.district is string && data.district.size() <= 80 &&
+             data.taluka is string && data.taluka.size() <= 80 &&
+             data.village is string && data.village.size() <= 100 &&
+             data.pinCode is string && data.pinCode.size() <= 12 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             data.dealerName is string && data.dealerName.size() <= 120 &&
+             data.dealerOwner is string && data.dealerOwner.size() <= 80 &&
+             data.dealerPhone is string && data.dealerPhone.size() <= 20 &&
+             data.cropsJson is string && data.cropsJson.size() <= 8000 &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidScheduleRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.farmerId is string && data.farmerId.size() >= 1 && data.farmerId.size() <= 128 &&
+             data.farmerName is string && data.farmerName.size() >= 1 && data.farmerName.size() <= 120 &&
+             data.cropName is string && data.cropName.size() >= 1 && data.cropName.size() <= 100 &&
+             data.season is string && data.season.size() <= 80 &&
+             data.scheduleDateIso is string && data.scheduleDateIso.size() >= 8 && data.scheduleDateIso.size() <= 20 &&
+             data.dayNumber is int && data.dayNumber >= -365 && data.dayNumber <= 2000 &&
+             data.stepNumber is int && data.stepNumber >= 1 && data.stepNumber <= 10000 &&
+             data.method is string && data.method.size() >= 1 && data.method.size() <= 80 &&
+             data.productsJson is string && data.productsJson.size() <= 12000 &&
+             data.advisoryTip is string && data.advisoryTip.size() <= 1000 &&
+             data.isDone is bool &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidOperationRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.recordType is string && data.recordType.size() >= 1 && data.recordType.size() <= 40 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.subtitle is string && data.subtitle.size() <= 200 &&
+             data.locationName is string && data.locationName.size() <= 120 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             data.amountInr is number && data.amountInr >= 0.0 && data.amountInr <= 100000000.0 &&
+             data.quantity is int && data.quantity >= 0 && data.quantity <= 1000000 &&
+             data.status in ['OPEN', 'IN_PROGRESS', 'IN_TRANSIT', 'COMPLETED', 'ARCHIVED'] &&
+             data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 120 &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 4000)) &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUiOverride(data) {
+      return data.tenantId == 'ps_durva_kavach' &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.fieldKey is string && data.fieldKey.size() >= 1 && data.fieldKey.size() <= 64 &&
+             data.customLabel is string && data.customLabel.size() >= 1 && data.customLabel.size() <= 80 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /ui_overrides/{overrideId} {
+      allow get: if isSignedIn() && isValidId(overrideId) && resource.data.tenantId == 'ps_durva_kavach';
+      allow list: if isSignedIn() && resource.data.tenantId == 'ps_durva_kavach';
+
+      allow create: if isSignedIn() &&
+                       isValidId(overrideId) &&
+                       isValidUiOverride(incoming()) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       isAdmin() &&
+                       incoming().keys().hasAll(['tenantId', 'verticalId', 'fieldKey', 'customLabel', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['tenantId', 'verticalId', 'fieldKey', 'customLabel', 'updatedByUid', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(overrideId) &&
+                       isValidUiOverride(incoming()) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       isAdmin() &&
+                       incoming().tenantId == existing().tenantId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['verticalId', 'fieldKey', 'customLabel', 'updatedByUid', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    function isValidCompanyChatMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.threadId is string && data.threadId.size() >= 1 && data.threadId.size() <= 64 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.senderRole in ['CONSULTANT', 'CLIENT', 'MANAGER', 'FARMER', 'DEALER', 'AGRI_OFFICER', 'DISPATCHER', 'DRIVER', 'STAFF'] &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidChatMessage(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 10 &&
+             (data.memberUids[0] is string) &&
+             data.verticalId is int && data.verticalId >= 1 && data.verticalId <= 1000 &&
+             data.threadId is string && data.threadId.size() >= 1 && data.threadId.size() <= 64 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+             data.senderRole in ['CONSULTANT', 'CLIENT', 'MANAGER'] &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 1000 &&
+             data.deleted is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /chat_messages/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId) && (request.auth.uid in resource.data.memberUids || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids || isAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       isValidChatMessage(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       request.auth.uid in incoming().memberUids &&
+                       incoming().keys().hasAll(['userId', 'memberUids', 'verticalId', 'threadId', 'senderName', 'senderRole', 'body', 'deleted', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'memberUids', 'verticalId', 'threadId', 'senderName', 'senderRole', 'body', 'deleted', 'createdAt', 'updatedAt']);
+
+      allow update: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       isValidChatMessage(incoming()) &&
+                       (isAdmin() || (
+                         existing().userId == request.auth.uid &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['deleted', 'body', 'updatedAt'])
+                       ));
+
+      allow delete: if false;
+    }
+  }
+}

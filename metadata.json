@@ -1,0 +1,6 @@
+{
+  "name": "Durva Kavach",
+  "description": "PS Durva Kavach Multi-Vertical Ecosystem for Consulting, Agri Center, and Logistics with RBAC, offline-first sync, dynamic UI overrides, Maps tracking, and PDF footprinting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
